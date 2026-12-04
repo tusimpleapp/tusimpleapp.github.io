@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Construimos un mundo de webs y apps fácil, simplemente un mundo mejor</title>
   <meta name="description" content="Construimos un mundo de webs y apps fácil, simplemente un mundo mejor.">
-  <style>
+  <style id="loader-styles">
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -81,6 +81,30 @@
     const elPorcentaje = document.getElementById('porcentaje');
     let finalizado = false;
 
+    // Asigna el tipo MIME exacto para que Firefox y Chrome nunca bloqueen CSS, JS o imágenes
+    function obtenerMime(nombre) {
+      const ext = nombre.split('.').pop().toLowerCase();
+      const tipos = {
+        css: 'text/css',
+        js: 'application/javascript',
+        json: 'application/json',
+        png: 'image/png',
+        jpg: 'image/jpeg',
+        jpeg: 'image/jpeg',
+        gif: 'image/gif',
+        webp: 'image/webp',
+        svg: 'image/svg+xml',
+        ico: 'image/x-icon',
+        mp4: 'video/mp4',
+        webm: 'video/webm',
+        mp3: 'audio/mpeg',
+        woff2: 'font/woff2',
+        woff: 'font/woff',
+        ttf: 'font/ttf'
+      };
+      return tipos[ext] || 'application/octet-stream';
+    }
+
     function actualizarProgreso(pct, texto) {
       if (finalizado && pct < 100) return;
       elBarra.style.width = pct + '%';
@@ -96,6 +120,7 @@
         const buffer = new Uint8Array(await resp.arrayBuffer());
 
         const client = new WebTorrent();
+        window.nodoP2P = client; // Mantiene el nodo P2P vivo sembrando en memoria
 
         client.on('error', err => {
           elEstado.innerText = 'Error P2P: ' + err.message;
@@ -127,19 +152,17 @@
                 return;
               }
 
-              // Leemos los recursos auxiliares (imágenes, CSS, JS) usando arrayBuffer (API v2)
               const blobMap = {};
               for (const file of torrent.files) {
                 if (file !== indexFile) {
                   const ab = await file.arrayBuffer();
-                  const blob = new Blob([ab]);
+                  const blob = new Blob([ab], { type: obtenerMime(file.name) });
                   const rutaRelativa = file.path.split('/').slice(1).join('/');
                   blobMap[rutaRelativa] = URL.createObjectURL(blob);
                   blobMap[file.name] = blobMap[rutaRelativa];
                 }
               }
 
-              // Leemos el HTML principal directamente como texto
               const abHtml = await indexFile.arrayBuffer();
               let htmlContent = new TextDecoder('utf-8').decode(abHtml);
 
@@ -148,10 +171,26 @@
                 htmlContent = htmlContent.replace(regex, `$1="${blobUrl}"`);
               }
 
+              // Reemplazo estándar del DOM sin iframe ni document.write
               setTimeout(() => {
-                document.open();
-                document.write(htmlContent);
-                document.close();
+                const doc = new DOMParser().parseFromString(htmlContent, 'text/html');
+                document.title = doc.title || document.title;
+                const loaderStyles = document.getElementById('loader-styles');
+                if (loaderStyles) loaderStyles.remove();
+
+                doc.head.querySelectorAll('style, link[rel="stylesheet"]').forEach(el => {
+                  document.head.appendChild(el.cloneNode(true));
+                });
+
+                document.body.innerHTML = doc.body.innerHTML;
+
+                // Ejecuta scripts internos si tu web los tuviera
+                doc.body.querySelectorAll('script').forEach(oldScript => {
+                  const newScript = document.createElement('script');
+                  if (oldScript.src) newScript.src = oldScript.src;
+                  else newScript.textContent = oldScript.textContent;
+                  document.body.appendChild(newScript);
+                });
               }, 150);
 
             } catch (errRender) {
