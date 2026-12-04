@@ -81,6 +81,34 @@
     const elPorcentaje = document.getElementById('porcentaje');
     let finalizado = false;
 
+    // Almacén en memoria RAM puro: evita que Firefox bloquee navigator.storage.getDirectory()
+    class MemoryStore {
+      constructor(chunkLength) {
+        this.chunkLength = chunkLength;
+        this.chunks = [];
+      }
+      put(index, buf, cb) {
+        this.chunks[index] = new Uint8Array(buf);
+        if (cb) queueMicrotask(() => cb(null));
+      }
+      get(index, opts, cb) {
+        if (typeof opts === 'function') { cb = opts; opts = {}; }
+        const buf = this.chunks[index];
+        if (!buf) {
+          const err = new Error('Chunk no encontrado');
+          if (cb) return queueMicrotask(() => cb(err));
+          throw err;
+        }
+        const offset = (opts && opts.offset) || 0;
+        const len = (opts && opts.length) || (buf.length - offset);
+        const slice = buf.subarray(offset, offset + len);
+        if (cb) return queueMicrotask(() => cb(null, slice));
+        return slice;
+      }
+      close(cb) { if (cb) queueMicrotask(() => cb(null)); }
+      destroy(cb) { this.chunks = []; if (cb) queueMicrotask(() => cb(null)); }
+    }
+
     function obtenerMime(nombre) {
       const ext = nombre.split('.').pop().toLowerCase();
       const tipos = {
@@ -134,7 +162,6 @@
           const req = tx.objectStore('web').get('ultima_version');
           req.onsuccess = () => {
             const data = req.result;
-            // Comparamos los bytes exactos del .torrent para saber si hay cambios
             if (data && data.torrentBytes && data.torrentBytes.length === torrentBytes.length &&
                 data.torrentBytes.every((val, i) => val === torrentBytes[i])) {
               resolve(data.archivos);
@@ -159,7 +186,6 @@
       }
     }
 
-    // --- Renderizado final en pantalla ---
     function renderizarWeb(archivos) {
       const indexFile = archivos.find(f => f.name.toLowerCase() === 'index.html');
       if (!indexFile) {
@@ -182,7 +208,7 @@
       let htmlContent = new TextDecoder('utf-8').decode(indexFile.buffer);
 
       for (const [ruta, blobUrl] of Object.entries(blobMap)) {
-        const regex = new RegExp(`(src|href)=["'](\\.\\/)?${ruta.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`, 'g');
+        const regex = new RegExp(`(src|href)=["'](\.\/)?${ruta.replace(/[.*+?^${}()|[\]\]/g, '\$&')}["']`, 'g');
         htmlContent = htmlContent.replace(regex, `$1="${blobUrl}"`);
       }
 
@@ -207,7 +233,6 @@
       }, 100);
     }
 
-    // --- Flujo Principal ---
     async function iniciar() {
       try {
         actualizarProgreso(15, 'Conectando...');
@@ -223,7 +248,6 @@
           elBarra.style.background = '#f85149';
         });
 
-        // 1. Comprobamos si el visitante ya tiene esta versión exacta en memoria persistente
         const archivosEnCache = await leerCache(torrentBuffer);
 
         if (archivosEnCache) {
@@ -231,11 +255,11 @@
           actualizarProgreso(100, 'Abriendo Web...');
           renderizarWeb(archivosEnCache);
 
-          // Se pone a sembrar automáticamente desde su memoria local para ayudar a otros nodos
           const filesParaSembrar = archivosEnCache.map(a => new File([a.buffer], a.name, { type: obtenerMime(a.name) }));
           client.seed(filesParaSembrar, {
+            store: MemoryStore,
             announce: [
-              'wss://://openwebtorrent.com',
+              'wss://tracker.openwebtorrent.com',
               'wss://tracker.btorrent.xyz',
               'wss://tracker.webtorrent.dev'
             ]
@@ -243,8 +267,8 @@
           return;
         }
 
-        // 2. Si es la primera visita o has actualizado el torrent, descarga vía P2P
-        client.add(torrentBuffer, function (torrent) {
+        // Pasamos store: MemoryStore para evitar el bloqueo OPFS de Firefox
+        client.add(torrentBuffer, { store: MemoryStore }, function (torrent) {
           actualizarProgreso(25, 'Buscando semilla...');
 
           torrent.on('wire', () => {
@@ -272,7 +296,6 @@
                 });
               }
 
-              // Guardamos en IndexedDB para futuras visitas instantáneas
               await guardarCache(torrentBuffer, archivosDescargados);
               renderizarWeb(archivosDescargados);
 
