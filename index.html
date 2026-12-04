@@ -81,7 +81,6 @@
     const elPorcentaje = document.getElementById('porcentaje');
     let finalizado = false;
 
-    // Asigna el tipo MIME exacto para que Firefox y Chrome nunca bloqueen CSS, JS o imágenes
     function obtenerMime(nombre) {
       const ext = nombre.split('.').pop().toLowerCase();
       const tipos = {
@@ -112,22 +111,140 @@
       if (texto) elEstado.innerText = texto;
     }
 
+    // --- Gestión de Memoria Persistente (IndexedDB) ---
+    function abrirDB() {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open('TuSimpleAppP2P_Cache', 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains('web')) {
+            db.createObjectStore('web');
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function leerCache(torrentBytes) {
+      try {
+        const db = await abrirDB();
+        return await new Promise(resolve => {
+          const tx = db.transaction('web', 'readonly');
+          const req = tx.objectStore('web').get('ultima_version');
+          req.onsuccess = () => {
+            const data = req.result;
+            // Comparamos los bytes exactos del .torrent para saber si hay cambios
+            if (data && data.torrentBytes && data.torrentBytes.length === torrentBytes.length &&
+                data.torrentBytes.every((val, i) => val === torrentBytes[i])) {
+              resolve(data.archivos);
+            } else {
+              resolve(null);
+            }
+          };
+          req.onerror = () => resolve(null);
+        });
+      } catch {
+        return null;
+      }
+    }
+
+    async function guardarCache(torrentBytes, archivos) {
+      try {
+        const db = await abrirDB();
+        const tx = db.transaction('web', 'readwrite');
+        tx.objectStore('web').put({ torrentBytes, archivos }, 'ultima_version');
+      } catch (e) {
+        console.warn('No se pudo guardar caché local:', e);
+      }
+    }
+
+    // --- Renderizado final en pantalla ---
+    function renderizarWeb(archivos) {
+      const indexFile = archivos.find(f => f.name.toLowerCase() === 'index.html');
+      if (!indexFile) {
+        elEstado.innerText = 'Error, no se encontró la Web';
+        elBarra.style.background = '#f85149';
+        return;
+      }
+
+      const blobMap = {};
+      for (const file of archivos) {
+        if (file !== indexFile) {
+          const blob = new Blob([file.buffer], { type: obtenerMime(file.name) });
+          const partes = file.path.split('/');
+          const rutaRelativa = partes.length > 1 ? partes.slice(1).join('/') : file.name;
+          blobMap[rutaRelativa] = URL.createObjectURL(blob);
+          blobMap[file.name] = blobMap[rutaRelativa];
+        }
+      }
+
+      let htmlContent = new TextDecoder('utf-8').decode(indexFile.buffer);
+
+      for (const [ruta, blobUrl] of Object.entries(blobMap)) {
+        const regex = new RegExp(`(src|href)=["'](\\.\\/)?${ruta.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`, 'g');
+        htmlContent = htmlContent.replace(regex, `$1="${blobUrl}"`);
+      }
+
+      setTimeout(() => {
+        const doc = new DOMParser().parseFromString(htmlContent, 'text/html');
+        document.title = doc.title || document.title;
+        const loaderStyles = document.getElementById('loader-styles');
+        if (loaderStyles) loaderStyles.remove();
+
+        doc.head.querySelectorAll('style, link[rel="stylesheet"]').forEach(el => {
+          document.head.appendChild(el.cloneNode(true));
+        });
+
+        document.body.innerHTML = doc.body.innerHTML;
+
+        doc.body.querySelectorAll('script').forEach(oldScript => {
+          const newScript = document.createElement('script');
+          if (oldScript.src) newScript.src = oldScript.src;
+          else newScript.textContent = oldScript.textContent;
+          document.body.appendChild(newScript);
+        });
+      }, 100);
+    }
+
+    // --- Flujo Principal ---
     async function iniciar() {
       try {
         actualizarProgreso(15, 'Conectando...');
         const resp = await fetch('./index.torrent?v=' + Date.now());
         if (!resp.ok) throw new Error('No se encontró index.torrent');
-        const buffer = new Uint8Array(await resp.arrayBuffer());
+        const torrentBuffer = new Uint8Array(await resp.arrayBuffer());
 
         const client = new WebTorrent();
-        window.nodoP2P = client; // Mantiene el nodo P2P vivo sembrando en memoria
+        window.nodoP2P = client;
 
         client.on('error', err => {
           elEstado.innerText = 'Error P2P: ' + err.message;
           elBarra.style.background = '#f85149';
         });
 
-        client.add(buffer, function (torrent) {
+        // 1. Comprobamos si el visitante ya tiene esta versión exacta en memoria persistente
+        const archivosEnCache = await leerCache(torrentBuffer);
+
+        if (archivosEnCache) {
+          finalizado = true;
+          actualizarProgreso(100, 'Abriendo Web...');
+          renderizarWeb(archivosEnCache);
+
+          // Se pone a sembrar automáticamente desde su memoria local para ayudar a otros nodos
+          const filesParaSembrar = archivosEnCache.map(a => new File([a.buffer], a.name, { type: obtenerMime(a.name) }));
+          client.seed(filesParaSembrar, {
+            announce: [
+              'wss://://openwebtorrent.com',
+              'wss://tracker.btorrent.xyz',
+              'wss://tracker.webtorrent.dev'
+            ]
+          });
+          return;
+        }
+
+        // 2. Si es la primera visita o has actualizado el torrent, descarga vía P2P
+        client.add(torrentBuffer, function (torrent) {
           actualizarProgreso(25, 'Buscando semilla...');
 
           torrent.on('wire', () => {
@@ -145,53 +262,19 @@
             actualizarProgreso(100, 'Abriendo Web...');
 
             try {
-              const indexFile = torrent.files.find(f => f.name.toLowerCase() === 'index.html');
-              if (!indexFile) {
-                elEstado.innerText = 'Error, no se encontró la Web';
-                elBarra.style.background = '#f85149';
-                return;
-              }
-
-              const blobMap = {};
+              const archivosDescargados = [];
               for (const file of torrent.files) {
-                if (file !== indexFile) {
-                  const ab = await file.arrayBuffer();
-                  const blob = new Blob([ab], { type: obtenerMime(file.name) });
-                  const rutaRelativa = file.path.split('/').slice(1).join('/');
-                  blobMap[rutaRelativa] = URL.createObjectURL(blob);
-                  blobMap[file.name] = blobMap[rutaRelativa];
-                }
+                const ab = await file.arrayBuffer();
+                archivosDescargados.push({
+                  name: file.name,
+                  path: file.path,
+                  buffer: ab
+                });
               }
 
-              const abHtml = await indexFile.arrayBuffer();
-              let htmlContent = new TextDecoder('utf-8').decode(abHtml);
-
-              for (const [ruta, blobUrl] of Object.entries(blobMap)) {
-                const regex = new RegExp(`(src|href)=["'](\\.\\/)?${ruta.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`, 'g');
-                htmlContent = htmlContent.replace(regex, `$1="${blobUrl}"`);
-              }
-
-              // Reemplazo estándar del DOM sin iframe ni document.write
-              setTimeout(() => {
-                const doc = new DOMParser().parseFromString(htmlContent, 'text/html');
-                document.title = doc.title || document.title;
-                const loaderStyles = document.getElementById('loader-styles');
-                if (loaderStyles) loaderStyles.remove();
-
-                doc.head.querySelectorAll('style, link[rel="stylesheet"]').forEach(el => {
-                  document.head.appendChild(el.cloneNode(true));
-                });
-
-                document.body.innerHTML = doc.body.innerHTML;
-
-                // Ejecuta scripts internos si tu web los tuviera
-                doc.body.querySelectorAll('script').forEach(oldScript => {
-                  const newScript = document.createElement('script');
-                  if (oldScript.src) newScript.src = oldScript.src;
-                  else newScript.textContent = oldScript.textContent;
-                  document.body.appendChild(newScript);
-                });
-              }, 150);
+              // Guardamos en IndexedDB para futuras visitas instantáneas
+              await guardarCache(torrentBuffer, archivosDescargados);
+              renderizarWeb(archivosDescargados);
 
             } catch (errRender) {
               elEstado.innerText = 'Error al abrir: ' + errRender.message;
