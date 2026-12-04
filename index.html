@@ -73,8 +73,10 @@
     <div id="porcentaje" class="percent-text">0%</div>
   </div>
 
-  <!-- El motor se carga aquí abajo para no bloquear ni un milisegundo la pantalla -->
-  <script src="https://jsdelivr.net"></script>
+  <!-- 1º Carga el motor P2P desde tu propio GitHub -->
+  <script src="./webtorrent.min.js"></script>
+
+  <!-- 2º Arranca la conexión usando ese motor ya cargado -->
   <script>
     const elEstado = document.getElementById('estado');
     const elBarra = document.getElementById('barra');
@@ -146,6 +148,5 @@
       });
     }
   </script>
-  <script src="./webtorrent.min.js"></script>
 </body>
 </html>
