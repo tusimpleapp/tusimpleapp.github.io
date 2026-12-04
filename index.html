@@ -79,8 +79,10 @@
     const elEstado = document.getElementById('estado');
     const elBarra = document.getElementById('barra');
     const elPorcentaje = document.getElementById('porcentaje');
+    let finalizado = false;
 
     function actualizarProgreso(pct, texto) {
+      if (finalizado && pct < 100) return;
       elBarra.style.width = pct + '%';
       elPorcentaje.innerText = pct + '%';
       if (texto) elEstado.innerText = texto;
@@ -101,49 +103,61 @@
         });
 
         client.add(buffer, function (torrent) {
-          actualizarProgreso(25, 'Buscando semilla (' + torrent.numPeers + ' pares)...');
+          actualizarProgreso(25, 'Buscando semilla...');
 
           torrent.on('wire', () => {
-            actualizarProgreso(35, 'Conectado a semilla...');
+            actualizarProgreso(40, 'Conectado a semilla...');
           });
 
           torrent.on('download', () => {
-            const pctReal = Math.round(35 + (torrent.progress * 60));
+            const pctReal = Math.round(40 + (torrent.progress * 55));
             actualizarProgreso(pctReal, 'Preparando Web...');
           });
 
           torrent.on('done', async function () {
+            if (finalizado) return;
+            finalizado = true;
             actualizarProgreso(100, 'Abriendo Web...');
 
-            const indexFile = torrent.files.find(f => f.name.toLowerCase() === 'index.html');
-            if (!indexFile) {
-              elEstado.innerText = 'Error, no se encontró la Web';
-              elBarra.style.background = '#f85149';
-              return;
-            }
-
-            const blobMap = {};
-            for (const file of torrent.files) {
-              if (file !== indexFile) {
-                const blob = await new Promise(resolve => file.getBlob((err, b) => resolve(b)));
-                const rutaRelativa = file.path.split('/').slice(1).join('/');
-                blobMap[rutaRelativa] = URL.createObjectURL(blob);
-                blobMap[file.name] = blobMap[rutaRelativa];
+            try {
+              const indexFile = torrent.files.find(f => f.name.toLowerCase() === 'index.html');
+              if (!indexFile) {
+                elEstado.innerText = 'Error, no se encontró la Web';
+                elBarra.style.background = '#f85149';
+                return;
               }
+
+              // Leemos los recursos auxiliares (imágenes, CSS, JS) usando arrayBuffer (API v2)
+              const blobMap = {};
+              for (const file of torrent.files) {
+                if (file !== indexFile) {
+                  const ab = await file.arrayBuffer();
+                  const blob = new Blob([ab]);
+                  const rutaRelativa = file.path.split('/').slice(1).join('/');
+                  blobMap[rutaRelativa] = URL.createObjectURL(blob);
+                  blobMap[file.name] = blobMap[rutaRelativa];
+                }
+              }
+
+              // Leemos el HTML principal directamente como texto
+              const abHtml = await indexFile.arrayBuffer();
+              let htmlContent = new TextDecoder('utf-8').decode(abHtml);
+
+              for (const [ruta, blobUrl] of Object.entries(blobMap)) {
+                const regex = new RegExp(`(src|href)=["'](\\.\\/)?${ruta.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`, 'g');
+                htmlContent = htmlContent.replace(regex, `$1="${blobUrl}"`);
+              }
+
+              setTimeout(() => {
+                document.open();
+                document.write(htmlContent);
+                document.close();
+              }, 150);
+
+            } catch (errRender) {
+              elEstado.innerText = 'Error al abrir: ' + errRender.message;
+              elBarra.style.background = '#f85149';
             }
-
-            let htmlContent = await new Promise(resolve => indexFile.getBlob((err, b) => b.text().then(resolve)));
-
-            for (const [ruta, blobUrl] of Object.entries(blobMap)) {
-              const regex = new RegExp(`(src|href)=["'](\\.\\/)?${ruta.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`, 'g');
-              htmlContent = htmlContent.replace(regex, `$1="${blobUrl}"`);
-            }
-
-            setTimeout(() => {
-              document.open();
-              document.write(htmlContent);
-              document.close();
-            }, 150);
           });
         });
       } catch (e) {
