@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Construimos un mundo de webs y apps fácil, simplemente un mundo mejor</title>
+  <meta name="description" content="Construimos un mundo de webs y apps fácil, simplemente un mundo mejor.">
+  <script src="https://jsdelivr.net"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      background-color: #0d1117;
+      color: #e6edf3;
+    }
+    .loader-container {
+      width: 90%;
+      max-width: 380px;
+      text-align: center;
+    }
+    .status-text {
+      font-size: 0.95rem;
+      color: #8b949e;
+      margin-bottom: 14px;
+      letter-spacing: 0.3px;
+    }
+    .progress-track {
+      width: 100%;
+      height: 6px;
+      background-color: #21262d;
+      border-radius: 999px;
+      overflow: hidden;
+      position: relative;
+      box-shadow: inset 0 1px 2px rgba(0,0,0,0.4);
+    }
+    .progress-fill {
+      height: 100%;
+      width: 12%;
+      background: linear-gradient(90deg, #2f81f7, #58a6ff, #79c0ff);
+      border-radius: 999px;
+      transition: width 0.25s ease-out;
+      position: relative;
+    }
+    .progress-fill::after {
+      content: "";
+      position: absolute;
+      top: 0; left: 0; bottom: 0; right: 0;
+      background: linear-gradient(90deg, transparent, rgba(255,255,255,0.35), transparent);
+      animation: shimmer 1.4s infinite;
+    }
+    @keyframes shimmer {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(100%); }
+    }
+    .percent-text {
+      margin-top: 10px;
+      font-size: 0.8rem;
+      color: #58a6ff;
+      font-variant-numeric: tabular-nums;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="loader-container">
+    <div id="estado" class="status-text">Cargando...</div>
+    <div class="progress-track">
+      <div id="barra" class="progress-fill"></div>
+    </div>
+    <div id="porcentaje" class="percent-text">0%</div>
+  </div>
+
+  <script>
+    const client = new WebTorrent();
+    const torrentURL = './index.torrent?v=' + Date.now();
+
+    const elEstado = document.getElementById('estado');
+    const elBarra = document.getElementById('barra');
+    const elPorcentaje = document.getElementById('porcentaje');
+
+    function actualizarProgreso(pct, texto) {
+      elBarra.style.width = pct + '%';
+      elPorcentaje.innerText = pct + '%';
+      if (texto) elEstado.innerText = texto;
+    }
+
+    setTimeout(() => {
+      if (elPorcentaje.innerText === '0%') actualizarProgreso(15, 'Conectando...');
+    }, 500);
+
+    client.add(torrentURL, function (torrent) {
+      actualizarProgreso(25, 'Preparando Web...');
+
+      torrent.on('download', () => {
+        const pctReal = Math.round(25 + (torrent.progress * 70));
+        actualizarProgreso(pctReal, 'Preparando Web...');
+      });
+
+      torrent.on('done', async function () {
+        actualizarProgreso(100, 'Abriendo Web...');
+
+        const indexFile = torrent.files.find(f => f.name.toLowerCase() === 'index.html');
+        if (!indexFile) {
+          elEstado.innerText = 'Error, no se encontró la Web';
+          elBarra.style.background = '#f85149';
+          return;
+        }
+
+        const blobMap = {};
+        for (const file of torrent.files) {
+          if (file !== indexFile) {
+            const blob = await new Promise(resolve => file.getBlob((err, b) => resolve(b)));
+            const rutaRelativa = file.path.split('/').slice(1).join('/');
+            blobMap[rutaRelativa] = URL.createObjectURL(blob);
+            blobMap[file.name] = blobMap[rutaRelativa];
+          }
+        }
+
+        let htmlContent = await new Promise(resolve => indexFile.getBlob((err, b) => b.text().then(resolve)));
+
+        for (const [ruta, blobUrl] of Object.entries(blobMap)) {
+          const regex = new RegExp(`(src|href)=["'](\\.\\/)?${ruta.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`, 'g');
+          htmlContent = htmlContent.replace(regex, `$1="${blobUrl}"`);
+        }
+
+        setTimeout(() => {
+          document.open();
+          document.write(htmlContent);
+          document.close();
+        }, 150);
+      });
+    });
+  </script>
+</body>
+</html>
