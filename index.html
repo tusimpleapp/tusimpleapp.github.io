@@ -73,7 +73,6 @@
     <div id="porcentaje" class="percent-text">0%</div>
   </div>
 
-  <!-- Cargamos como módulo ES moderno -->
   <script type="module">
     import WebTorrent from './webtorrent.min.js';
 
@@ -87,60 +86,73 @@
       if (texto) elEstado.innerText = texto;
     }
 
-    const client = new WebTorrent();
-    const torrentURL = './index.torrent?v=' + Date.now();
+    async function iniciar() {
+      try {
+        actualizarProgreso(15, 'Conectando...');
+        const resp = await fetch('./index.torrent?v=' + Date.now());
+        if (!resp.ok) throw new Error('No se encontró index.torrent');
+        const buffer = new Uint8Array(await resp.arrayBuffer());
 
-    client.on('error', err => {
-      elEstado.innerText = 'Error P2P: ' + err.message;
-      elBarra.style.background = '#f85149';
-    });
+        const client = new WebTorrent();
 
-    setTimeout(() => {
-      if (elPorcentaje.innerText === '0%') actualizarProgreso(15, 'Conectando...');
-    }, 400);
-
-    client.add(torrentURL, function (torrent) {
-      actualizarProgreso(25, 'Preparando Web...');
-
-      torrent.on('download', () => {
-        const pctReal = Math.round(25 + (torrent.progress * 70));
-        actualizarProgreso(pctReal, 'Preparando Web...');
-      });
-
-      torrent.on('done', async function () {
-        actualizarProgreso(100, 'Abriendo Web...');
-
-        const indexFile = torrent.files.find(f => f.name.toLowerCase() === 'index.html');
-        if (!indexFile) {
-          elEstado.innerText = 'Error, no se encontró la Web';
+        client.on('error', err => {
+          elEstado.innerText = 'Error P2P: ' + err.message;
           elBarra.style.background = '#f85149';
-          return;
-        }
+        });
 
-        const blobMap = {};
-        for (const file of torrent.files) {
-          if (file !== indexFile) {
-            const blob = await new Promise(resolve => file.getBlob((err, b) => resolve(b)));
-            const rutaRelativa = file.path.split('/').slice(1).join('/');
-            blobMap[rutaRelativa] = URL.createObjectURL(blob);
-            blobMap[file.name] = blobMap[rutaRelativa];
-          }
-        }
+        client.add(buffer, function (torrent) {
+          actualizarProgreso(25, 'Buscando semilla (' + torrent.numPeers + ' pares)...');
 
-        let htmlContent = await new Promise(resolve => indexFile.getBlob((err, b) => b.text().then(resolve)));
+          torrent.on('wire', () => {
+            actualizarProgreso(35, 'Conectado a semilla...');
+          });
 
-        for (const [ruta, blobUrl] of Object.entries(blobMap)) {
-          const regex = new RegExp(`(src|href)=["'](\\.\\/)?${ruta.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`, 'g');
-          htmlContent = htmlContent.replace(regex, `$1="${blobUrl}"`);
-        }
+          torrent.on('download', () => {
+            const pctReal = Math.round(35 + (torrent.progress * 60));
+            actualizarProgreso(pctReal, 'Preparando Web...');
+          });
 
-        setTimeout(() => {
-          document.open();
-          document.write(htmlContent);
-          document.close();
-        }, 150);
-      });
-    });
+          torrent.on('done', async function () {
+            actualizarProgreso(100, 'Abriendo Web...');
+
+            const indexFile = torrent.files.find(f => f.name.toLowerCase() === 'index.html');
+            if (!indexFile) {
+              elEstado.innerText = 'Error, no se encontró la Web';
+              elBarra.style.background = '#f85149';
+              return;
+            }
+
+            const blobMap = {};
+            for (const file of torrent.files) {
+              if (file !== indexFile) {
+                const blob = await new Promise(resolve => file.getBlob((err, b) => resolve(b)));
+                const rutaRelativa = file.path.split('/').slice(1).join('/');
+                blobMap[rutaRelativa] = URL.createObjectURL(blob);
+                blobMap[file.name] = blobMap[rutaRelativa];
+              }
+            }
+
+            let htmlContent = await new Promise(resolve => indexFile.getBlob((err, b) => b.text().then(resolve)));
+
+            for (const [ruta, blobUrl] of Object.entries(blobMap)) {
+              const regex = new RegExp(`(src|href)=["'](\\.\\/)?${ruta.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`, 'g');
+              htmlContent = htmlContent.replace(regex, `$1="${blobUrl}"`);
+            }
+
+            setTimeout(() => {
+              document.open();
+              document.write(htmlContent);
+              document.close();
+            }, 150);
+          });
+        });
+      } catch (e) {
+        elEstado.innerText = 'Error: ' + e.message;
+        elBarra.style.background = '#f85149';
+      }
+    }
+
+    iniciar();
   </script>
 </body>
 </html>
