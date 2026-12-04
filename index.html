@@ -81,7 +81,7 @@
     const elPorcentaje = document.getElementById('porcentaje');
     let finalizado = false;
 
-    // Almacén en memoria RAM puro: evita que Firefox bloquee navigator.storage.getDirectory()
+    // Almacen en memoria RAM puro: evita el bloqueo OPFS de Firefox
     class MemoryStore {
       constructor(chunkLength) {
         this.chunkLength = chunkLength;
@@ -139,7 +139,6 @@
       if (texto) elEstado.innerText = texto;
     }
 
-    // --- Gestión de Memoria Persistente (IndexedDB) ---
     function abrirDB() {
       return new Promise((resolve, reject) => {
         const req = indexedDB.open('TuSimpleAppP2P_Cache', 1);
@@ -182,14 +181,14 @@
         const tx = db.transaction('web', 'readwrite');
         tx.objectStore('web').put({ torrentBytes, archivos }, 'ultima_version');
       } catch (e) {
-        console.warn('No se pudo guardar caché local:', e);
+        console.warn('No se pudo guardar cache local:', e);
       }
     }
 
     function renderizarWeb(archivos) {
       const indexFile = archivos.find(f => f.name.toLowerCase() === 'index.html');
       if (!indexFile) {
-        elEstado.innerText = 'Error, no se encontró la Web';
+        elEstado.innerText = 'Error, no se encontro la Web';
         elBarra.style.background = '#f85149';
         return;
       }
@@ -208,7 +207,7 @@
       let htmlContent = new TextDecoder('utf-8').decode(indexFile.buffer);
 
       for (const [ruta, blobUrl] of Object.entries(blobMap)) {
-        const regex = new RegExp(`(src|href)=["'](\.\/)?${ruta.replace(/[.*+?^${}()|[\]\]/g, '\$&')}["']`, 'g');
+        const regex = new RegExp(`(src|href)=["'](\.\/)?${ruta.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`, 'g');
         htmlContent = htmlContent.replace(regex, `$1="${blobUrl}"`);
       }
 
@@ -237,7 +236,7 @@
       try {
         actualizarProgreso(15, 'Conectando...');
         const resp = await fetch('./index.torrent?v=' + Date.now());
-        if (!resp.ok) throw new Error('No se encontró index.torrent');
+        if (!resp.ok) throw new Error('No se encontro index.torrent');
         const torrentBuffer = new Uint8Array(await resp.arrayBuffer());
 
         const client = new WebTorrent();
@@ -267,7 +266,6 @@
           return;
         }
 
-        // Pasamos store: MemoryStore para evitar el bloqueo OPFS de Firefox
         client.add(torrentBuffer, { store: MemoryStore }, function (torrent) {
           actualizarProgreso(25, 'Buscando semilla...');
 
