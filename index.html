@@ -5,7 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Construimos un mundo de webs y apps fácil, simplemente un mundo mejor</title>
   <meta name="description" content="Construimos un mundo de webs y apps fácil, simplemente un mundo mejor.">
-  <script src="https://jsdelivr.net"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -74,10 +73,9 @@
     <div id="porcentaje" class="percent-text">0%</div>
   </div>
 
+  <!-- El motor se carga aquí abajo para no bloquear ni un milisegundo la pantalla -->
+  <script src="https://jsdelivr.net"></script>
   <script>
-    const client = new WebTorrent();
-    const torrentURL = './index.torrent?v=' + Date.now();
-
     const elEstado = document.getElementById('estado');
     const elBarra = document.getElementById('barra');
     const elPorcentaje = document.getElementById('porcentaje');
@@ -88,52 +86,65 @@
       if (texto) elEstado.innerText = texto;
     }
 
-    setTimeout(() => {
-      if (elPorcentaje.innerText === '0%') actualizarProgreso(15, 'Conectando...');
-    }, 500);
+    if (typeof WebTorrent === 'undefined') {
+      elEstado.innerText = 'Error: No se pudo cargar el motor P2P';
+      elBarra.style.background = '#f85149';
+    } else {
+      const client = new WebTorrent();
+      const torrentURL = './index.torrent?v=' + Date.now();
 
-    client.add(torrentURL, function (torrent) {
-      actualizarProgreso(25, 'Preparando Web...');
-
-      torrent.on('download', () => {
-        const pctReal = Math.round(25 + (torrent.progress * 70));
-        actualizarProgreso(pctReal, 'Preparando Web...');
+      client.on('error', err => {
+        elEstado.innerText = 'Error P2P: ' + err.message;
+        elBarra.style.background = '#f85149';
       });
 
-      torrent.on('done', async function () {
-        actualizarProgreso(100, 'Abriendo Web...');
+      setTimeout(() => {
+        if (elPorcentaje.innerText === '0%') actualizarProgreso(15, 'Conectando...');
+      }, 400);
 
-        const indexFile = torrent.files.find(f => f.name.toLowerCase() === 'index.html');
-        if (!indexFile) {
-          elEstado.innerText = 'Error, no se encontró la Web';
-          elBarra.style.background = '#f85149';
-          return;
-        }
+      client.add(torrentURL, function (torrent) {
+        actualizarProgreso(25, 'Preparando Web...');
 
-        const blobMap = {};
-        for (const file of torrent.files) {
-          if (file !== indexFile) {
-            const blob = await new Promise(resolve => file.getBlob((err, b) => resolve(b)));
-            const rutaRelativa = file.path.split('/').slice(1).join('/');
-            blobMap[rutaRelativa] = URL.createObjectURL(blob);
-            blobMap[file.name] = blobMap[rutaRelativa];
+        torrent.on('download', () => {
+          const pctReal = Math.round(25 + (torrent.progress * 70));
+          actualizarProgreso(pctReal, 'Preparando Web...');
+        });
+
+        torrent.on('done', async function () {
+          actualizarProgreso(100, 'Abriendo Web...');
+
+          const indexFile = torrent.files.find(f => f.name.toLowerCase() === 'index.html');
+          if (!indexFile) {
+            elEstado.innerText = 'Error, no se encontró la Web';
+            elBarra.style.background = '#f85149';
+            return;
           }
-        }
 
-        let htmlContent = await new Promise(resolve => indexFile.getBlob((err, b) => b.text().then(resolve)));
+          const blobMap = {};
+          for (const file of torrent.files) {
+            if (file !== indexFile) {
+              const blob = await new Promise(resolve => file.getBlob((err, b) => resolve(b)));
+              const rutaRelativa = file.path.split('/').slice(1).join('/');
+              blobMap[rutaRelativa] = URL.createObjectURL(blob);
+              blobMap[file.name] = blobMap[rutaRelativa];
+            }
+          }
 
-        for (const [ruta, blobUrl] of Object.entries(blobMap)) {
-          const regex = new RegExp(`(src|href)=["'](\\.\\/)?${ruta.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`, 'g');
-          htmlContent = htmlContent.replace(regex, `$1="${blobUrl}"`);
-        }
+          let htmlContent = await new Promise(resolve => indexFile.getBlob((err, b) => b.text().then(resolve)));
 
-        setTimeout(() => {
-          document.open();
-          document.write(htmlContent);
-          document.close();
-        }, 150);
+          for (const [ruta, blobUrl] of Object.entries(blobMap)) {
+            const regex = new RegExp(`(src|href)=["'](\\.\\/)?${ruta.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`, 'g');
+            htmlContent = htmlContent.replace(regex, `$1="${blobUrl}"`);
+          }
+
+          setTimeout(() => {
+            document.open();
+            document.write(htmlContent);
+            document.close();
+          }, 150);
+        });
       });
-    });
+    }
   </script>
 </body>
 </html>
