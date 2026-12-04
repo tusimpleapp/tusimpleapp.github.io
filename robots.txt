@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /$
+Disallow: /index.torrent
+Disallow: /webtorrent.min.js
